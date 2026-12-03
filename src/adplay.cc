@@ -167,6 +167,8 @@ static int read_key()
         if (ch == 'D') return 1001; // Left
         if (ch == 'C') return 1002; // Right
         if (ch == 'H') return 1003; // Home
+        if (ch == 'A') return 1004; // Up
+        if (ch == 'B') return 1005; // Down
 
         return -1;
     }
@@ -525,6 +527,7 @@ static void play(const char *fn, Player *pl, int subsong = -1)
   unsigned long elapsed_ms = 0;
   unsigned long duration_ms = pl->p->songlength(subsong);
   bool paused = false;
+  unsigned int volume = 100;
   const unsigned long frame_ms =
       cfg.freq > 0 ? (unsigned long)cfg.buf_size * 1000 / cfg.freq : 10;
 
@@ -541,6 +544,15 @@ static void play(const char *fn, Player *pl, int subsong = -1)
     if (key == ' ') {
       paused = !paused;
       fprintf(stderr, "\n%s\n", paused ? "Paused" : "Playing");
+    }
+
+    if (key == 1004 || key == 1005) {
+      if (key == 1004)
+        volume = volume < 495 ? volume + 5 : 500;
+      else
+        volume = volume > 5 ? volume - 5 : 0;
+      pl->set_volume(volume);
+      fprintf(stderr, "\nVolume: %u%%\n", volume);
     }
 
     if (key == 1003) {

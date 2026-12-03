@@ -31,6 +31,7 @@ class SDLPlayer: public Player
 private:
   Copl		*opl;
   SDL_AudioSpec	spec;
+  unsigned int volume;
 
   static void callback(void *, Uint8 *, int);
   unsigned char getsampsize()
@@ -43,6 +44,7 @@ public:
 
   virtual void frame();
   virtual Copl *get_opl() { return opl; }
+  virtual void set_volume(unsigned int percent);
 };
 
 #endif

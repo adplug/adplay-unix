@@ -42,7 +42,7 @@ long EmuPlayer::minicnt = 0;
 
 EmuPlayer::EmuPlayer(Copl *nopl, unsigned char nbits, unsigned char nchannels,
 		     unsigned long nfreq, unsigned long nbufsize)
-  : opl(nopl), buf_size(nbufsize), freq(nfreq), bits(nbits), channels(nchannels)
+  : opl(nopl), buf_size(nbufsize), freq(nfreq), bits(nbits), channels(nchannels), volume(100)
 {
   audiobuf = new char [buf_size * getsampsize()];
 }
@@ -78,6 +78,20 @@ void EmuPlayer::frame()
     minicnt -= MAX(1, i);
   }
 
+  // Apply software volume after synthesis; changes take effect next buffer.
+  if (volume != 100) {
+    unsigned long samples = buf_size * channels;
+    if (bits == 16) {
+      short *sample = (short *)audiobuf;
+      for (unsigned long n = 0; n < samples; ++n)
+        sample[n] = (short)((int)sample[n] * (int)volume / 100);
+    } else {
+      signed char *sample = (signed char *)audiobuf;
+      for (unsigned long n = 0; n < samples; ++n)
+        sample[n] = (signed char)((int)sample[n] * (int)volume / 100);
+    }
+  }
+
   // call output driver
   output(audiobuf, buf_size * getsampsize());
 }
@@ -85,4 +99,9 @@ void EmuPlayer::frame()
 void EmuPlayer::reset()
 {
   minicnt = 0;
+}
+
+void EmuPlayer::set_volume(unsigned int percent)
+{
+  volume = percent > 500 ? 500 : percent;
 }

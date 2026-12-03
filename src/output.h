@@ -34,6 +34,7 @@ public:
   virtual void frame() = 0;
   virtual Copl *get_opl() = 0;
   virtual void reset() {};
+  virtual void set_volume(unsigned int percent) { (void)percent; }
 };
 
 class EmuPlayer: public Player
@@ -43,6 +44,7 @@ private:
   char		*audiobuf;
   unsigned long	buf_size, freq;
   unsigned char	bits, channels;
+  unsigned int	volume;
 
 public:
   EmuPlayer(Copl *nopl, unsigned char nbits, unsigned char nchannels,
@@ -53,6 +55,8 @@ public:
   virtual void frame();
   virtual Copl *get_opl() { return opl; }
   virtual void reset();
+  virtual void set_volume(unsigned int percent);
+  unsigned int get_volume() const { return volume; }
 
 protected:
   virtual void output(const void *buf, unsigned long size) = 0;
