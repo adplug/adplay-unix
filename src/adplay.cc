@@ -22,6 +22,10 @@
 #include <stdarg.h>
 #include <string.h>
 #include <signal.h>
+#include <unistd.h>
+#include <termios.h>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <adplug/adplug.h>
 #include <adplug/emuopl.h>
 #include <adplug/kemuopl.h>
@@ -88,6 +92,129 @@ static const char	*program_name;
 static Player		*player = 0;		// global player object
 static CAdPlugDatabase	mydb;
 static Copl		*opl = 0;
+
+static struct termios saved_terminal;
+static bool terminal_active = false;
+static bool user_quit = false;
+
+static void restore_terminal()
+{
+    if (terminal_active) {
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved_terminal);
+        terminal_active = false;
+        fprintf(stderr, "\n");
+    }
+}
+
+static void init_terminal()
+{
+    struct termios t;
+
+    if (!isatty(STDIN_FILENO))
+        return;
+
+    if (tcgetattr(STDIN_FILENO, &saved_terminal) != 0)
+        return;
+
+    t = saved_terminal;
+    t.c_lflag &= ~(ICANON | ECHO);
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 0;
+
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &t) == 0) {
+        terminal_active = true;
+        atexit(restore_terminal);
+    }
+}
+
+static bool input_ready(int timeout_ms)
+{
+    fd_set fds;
+    struct timeval tv;
+
+    FD_ZERO(&fds);
+    FD_SET(STDIN_FILENO, &fds);
+
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    return select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) > 0;
+}
+
+static int read_key()
+{
+    unsigned char ch;
+
+    if (!input_ready(0))
+        return -1;
+
+    if (read(STDIN_FILENO, &ch, 1) != 1)
+        return -1;
+
+    if (ch == 27) {
+        if (!input_ready(30))
+            return 27;
+
+        if (read(STDIN_FILENO, &ch, 1) != 1 || ch != '[')
+            return 27;
+
+        if (!input_ready(30))
+            return 27;
+
+        if (read(STDIN_FILENO, &ch, 1) != 1)
+            return 27;
+
+        if (ch == 'D') return 1001; // Left
+        if (ch == 'C') return 1002; // Right
+        if (ch == 'H') return 1003; // Home
+
+        return -1;
+    }
+
+    return ch;
+}
+
+// Rewind to the selected subsong and replay silently to target_ms.
+
+static unsigned long seek_player(Player *pl, int subsong,
+                                 unsigned long target_ms)
+{
+    float position = 0.0f;
+    float tick_ms = 1000.0f / pl->p->getrefresh();
+    unsigned long cycle_ms = pl->p->songlength(subsong);
+
+    if (cycle_ms == 0)
+        return 0;
+
+    // Calculate the position within the requested playback cycle.
+    unsigned long cycle = target_ms / cycle_ms;
+    unsigned long offset = target_ms % cycle_ms;
+
+    // Rewind to the beginning of the selected subsong.
+    pl->get_opl()->init();
+    pl->p->rewind(subsong);
+
+    // Advance through complete playback cycles.
+    for (unsigned long c = 0; c < cycle; ++c) {
+        while (pl->p->update()) {
+        }
+
+        pl->p->rewind(subsong);
+    }
+
+    // Seek within the current cycle.
+    while (position + tick_ms < offset) {
+        if (!pl->p->update())
+            break;
+
+        position += tick_ms;
+    }
+
+    pl->reset();
+
+    return cycle * cycle_ms + (unsigned long)position;
+}
+
 
 /***** Configuration (and defaults) *****/
 
@@ -394,26 +521,95 @@ static void play(const char *fn, Player *pl, int subsong = -1)
   if(cfg.songmessage)	// display song message
     fprintf(stderr, "Song message:\n%s\n\n", pl->p->getdesc().c_str());
 
+  // Playback controls
+  unsigned long elapsed_ms = 0;
+  unsigned long duration_ms = pl->p->songlength(subsong);
+  bool paused = false;
+  const unsigned long frame_ms =
+      cfg.freq > 0 ? (unsigned long)cfg.buf_size * 1000 / cfg.freq : 10;
+
   // play loop
   do {
-    if(cfg.songinfo)	// display song info
-      fprintf(stderr, "Subsong: %d/%d, Order: %d/%d, Pattern: %d/%d, Row: %d, "
-	      "Speed: %d, Timer: %.2fHz     \r",
-	      subsong, pl->p->getsubsongs()-1, pl->p->getorder(),
-	      pl->p->getorders(), pl->p->getpattern(), pl->p->getpatterns(),
-	      pl->p->getrow(), pl->p->getspeed(), pl->p->getrefresh());
+ 
+    int key = read_key();
+    if (key != -1)
+      if (key == 'q' || key == 'Q') {
+        user_quit = true;
+        break;
+      }
+
+    if (key == ' ') {
+      paused = !paused;
+      fprintf(stderr, "\n%s\n", paused ? "Paused" : "Playing");
+    }
+
+    if (key == 1003) {
+      elapsed_ms = seek_player(pl, subsong, 0);
+      s = 0;
+      ls = 0;
+      loops = 0;
+    }
+
+    if (key == 1001 || key == '[' ||
+        key == 1002 || key == ']') {
+
+      unsigned long jump =
+          (key == '[' || key == ']') ? 30000 : 5000;
+
+      unsigned long target = elapsed_ms;
+
+      if (key == 1001 || key == '[') {
+        target = target > jump ? target - jump : 0;
+      } else {
+        if (target > (~0UL) - jump)
+        target = ~0UL;
+    else
+        target += jump;
+      }
+
+      
+      elapsed_ms = seek_player(pl, subsong, target);
+      
+      s = 0;
+      ls = 0;
+      loops = 0;
+    }
+
+    if (paused) {
+      usleep(10000);
+      continue;
+    }
+
+    if (cfg.songinfo) {
+      fprintf(stderr,
+              "Position: %02lu:%02lu / %02lu:%02lu  "
+              "Subsong: %d/%d  Order: %d/%d  Row: %d     \r",
+              elapsed_ms / 60000,
+              (elapsed_ms / 1000) % 60,
+              duration_ms / 60000,
+              (duration_ms / 1000) % 60,
+              subsong, pl->p->getsubsongs() - 1,
+              pl->p->getorder(), pl->p->getorders(),
+              pl->p->getrow());
+      fflush(stderr);
+    }
 
     pl->frame();
+
+    elapsed_ms += frame_ms;
+
     ++s;
 
     if (!pl->playing) {
       if (!ls) ls = s;
+
       if (s == ls) {
         ++loops;
         s = 0;
       }
     }
-  } while(cfg.endless || loops < cfg.loops);
+  } while (!user_quit && (cfg.endless || loops < cfg.loops));
+
 }
 
 static void shutdown(void)
@@ -620,9 +816,9 @@ int main(int argc, char **argv)
   if(userdb) { mydb.load(userdb); free(userdb); }
   mydb.load(ADPLUGDB_PATH);
   CAdPlug::set_database(&mydb);
-
+  init_terminal();
   // play all files from commandline
-  for(i=optind;i<argc;i++)
+  for(i=optind; i<argc && !user_quit; i++)
     play(argv[i],player,cfg.subsong);
 
   // deinit
