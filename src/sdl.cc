@@ -26,7 +26,7 @@
 
 SDLPlayer::SDLPlayer(Copl *nopl, unsigned char bits, int channels, int freq,
 		     unsigned long bufsize)
-  : opl(nopl)
+  : opl(nopl), volume(100)
 {
    memset(&spec, 0x00, sizeof(SDL_AudioSpec));
 
@@ -58,6 +58,14 @@ SDLPlayer::~SDLPlayer()
   SDL_Quit();
 }
 
+void SDLPlayer::set_volume(unsigned int percent)
+{
+  // The SDL callback runs on a separate thread. Lock it while updating volume.
+  SDL_LockAudio();
+  volume = percent > 500 ? 500 : percent;
+  SDL_UnlockAudio();
+}
+
 void SDLPlayer::frame()
 {
   SDL_PauseAudio(0);
@@ -81,5 +89,23 @@ void SDLPlayer::callback(void *userdata, Uint8 *audiobuf, int len)
     self->opl->update((short *)pos, i);
     pos += i * self->getsampsize(); towrite -= i;
     minicnt -= (long)(self->p->getrefresh() * i);
+  }
+
+  // Scale the generated samples before SDL sends this buffer to the device.
+  // SDL uses unsigned 8-bit PCM (silence at 128) or signed 16-bit PCM.
+  if (self->volume != 100) {
+    unsigned long samples = (unsigned long)len /
+      (self->spec.format == AUDIO_U8 ? 1 : 2);
+    if (self->spec.format == AUDIO_U8) {
+      Uint8 *sample = audiobuf;
+      for (unsigned long n = 0; n < samples; ++n) {
+        int centered = (int)sample[n] - 128;
+        sample[n] = (Uint8)(128 + centered * (int)self->volume / 100);
+      }
+    } else {
+      Sint16 *sample = (Sint16 *)audiobuf;
+      for (unsigned long n = 0; n < samples; ++n)
+        sample[n] = (Sint16)((int)sample[n] * (int)self->volume / 100);
+    }
   }
 }
